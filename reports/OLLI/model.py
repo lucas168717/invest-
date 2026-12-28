@@ -119,5 +119,86 @@ def show_dcf():
           f"或增长不变时终值利润率 {solve(lambda x: dcf(m_end=x)[0], .03, .2):.1%}")
 
 
+# ---------- 单店经济性(FY25 年报附注 12;平均单店收入为公司披露) ----------
+PL = {  # FY25,百万美元
+    "商品与供应链成本": 1576.3, "门店及总部人工等": 480.3, "租金等占用成本": 142.1,
+    "广告": 73.5, "股权激励": 13.1, "折旧摊销": 41.0, "开业费": 25.3}
+AVG_STORE_SALES, SQFT = 4.325, 32000
+
+
+def unit_economics():
+    rev = FY25["rev"]
+    n = rev / AVG_STORE_SALES
+    print(f"\n== 单店模型 (FY25 加权平均门店 {n:.1f}) ==")
+    for k, v in PL.items():
+        print(f"  {k}: 每$100销售 {v/rev*100:.1f}; 每店 ${v/n*1000:.0f}k")
+    print(f"  营业利润: 每$100销售 {FY25['oi']/rev*100:.1f}; 每店 ${FY25['oi']/n*1000:.0f}k")
+    print(f"  坪效 ${AVG_STORE_SALES*1e6/SQFT:.0f}/平方英尺, 占用成本 ${142.1/n*1e6/SQFT:.2f}/平方英尺, "
+          f"库存周转 {1576.3/((650.3+552.5)/2):.2f}x")
+    # 新店生产率 NSP = (收入增速 - 同店增速) / 平均门店增速
+    n24, n26 = 2271.7 / 4.271, ((645+672)/2 + (672+686)/2 + (686+718)/2 + 718) / 4
+    g25, g26 = n / n24 - 1, n26 / n - 1
+    print(f"  NSP: FY25 {(0.166-0.037)/g25:.0%} (门店 {g25:+.1%}), FY26E "
+          f"{(FY26['rev']/rev-1-0.0045)/g26:.0%} (门店 {g26:+.1%})")
+    q = (686 + 718) / (613 + 645) - 1
+    print(f"  Q3: 门店 {q:+.1%}, NSP {(0.108-0.011)/q:.0%}")
+    n27 = 718 + 45
+    print(f"  FY27 收入推演: 门店 {n27/n26-1:+.1%} x NSP 85% + 同店 1.2% = {(n27/n26-1)*.85+.012:.1%}")
+
+
+def sensitivities():
+    r, sh = FY26["rev"] * 1.103, 58.3
+    k = (1 - TAX) / sh
+    print("\n== FY27 EPS 敏感性 ==")
+    print(f"同店 1 个百分点 (28% 利润转化) ${r*.01*.28*k:.2f}; 毛利率 10bp ${r*.001*k:.3f}; "
+          f"股数 1% ${4.97*.01:.2f}; 市盈率 1 倍 = ${5.03:.2f}/股")
+
+
+# ---------- 主营业务拆分估值:存量门店 + 未来新店 + 现金 ----------
+def store_sotp(total=1300, sales=3.8, inc_margin=0.13, invest=1.3, wacc=0.085, g=0.02,
+               base_oi=None, per_year=75, verbose=False):
+    """存量:剔除净退款、加回开业费后的利润按 2% 永续增长折现(再投资率 10%)。
+    新店:每店税后利润同法折现减去投资;按每年 75 家开出,折现到今天。"""
+    oi = base_oi if base_oi is not None else FY26["oi"] - NET_REFUND_EPS*FY26["sh"]/(1-TAX)
+    exist = (oi + 21) * (1 - TAX) * 0.9 / (wacc - g)
+    npv = sales * inc_margin * (1 - TAX) * 0.9 / (wacc - g) - invest
+    left, t, pipe = total - 718, 0.5, 0.0
+    while left > 0:
+        k = min(per_year, left)
+        pipe += k * npv * ((1 + g) / (1 + wacc)) ** t
+        left -= k; t += 1
+    a, b, c = exist / SHARES, pipe / SHARES, CASH / SHARES
+    if verbose:
+        print(f"存量 718 店 ${a:.0f} + 未来 {total-718} 店 ${b:.0f} (每店 NPV ${npv:.1f}m) + 现金 ${c:.0f} "
+              f"= ${a+b+c:.0f}; 每家存量店价值 ${exist/718:.1f}m")
+        print(f"现价隐含的未来新店价值 ${PRICE-a-c:.0f}/股, 占股价 {(PRICE-a-c)/PRICE:.0%}")
+    return a + b + c
+
+
+def show_sotp():
+    print("\n== 主营业务拆分估值 ==")
+    v = store_sotp(verbose=True)
+    print(f"一年后滚动价值 ${v*1.085:.0f}")
+    print("终局门店 \\ 新店增量利润率  10%  13%  15%")
+    for t in (718, 900, 1050, 1300, 1500):
+        print(f"{t:5d}  " + "  ".join(f"${store_sotp(t, inc_margin=m):.0f}" for m in (.10, .13, .15)))
+    print(f"存量利润率 -1pp: ${store_sotp(base_oi=337.1-29.5):.0f}; +1pp: ${store_sotp(base_oi=337.1+29.5):.0f}")
+    print(f"WACC 8%: ${store_sotp(wacc=.08):.0f}; 9%: ${store_sotp(wacc=.09):.0f}")
+
+
+def category_pe():
+    """按收入占比,用最接近业态的上市公司远期市盈率加权(StockAnalysis, 2026-12-24)。"""
+    c = [("消耗品", .319, (17.04+19.37)/2), ("家居", .283, 25.41),
+         ("季节品", .191, 15.73), ("其他", .207, (22.17+18.09)/2)]
+    pe = sum(w * p for _, w, p in c)
+    print("\n== 品类对标市盈率 ==")
+    for n, w, p in c:
+        print(f"  {n}: {w:.1%} x {p:.1f}")
+    print(f"  加权 {pe:.1f}x x FY27 一致预期 5.03 = ${pe*5.03:.0f}; 按本文 4.97 = ${pe*4.97:.0f}")
+    for n, t in (("最低", 97), ("平均", 110.81), ("最高", 130)):
+        print(f"  分析师目标价{n} ${t} 隐含 FY27 市盈率 {t/5.03:.1f}x")
+
+
 if __name__ == "__main__":
     fy26_bridge(); multiples(); quality(); scenarios(); show_dcf()
+    unit_economics(); sensitivities(); show_sotp(); category_pe()
